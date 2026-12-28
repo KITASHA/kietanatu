@@ -1,5 +1,8 @@
-name: Deploy renewal to Cloudflare Pages
+name: Validate renewal static assets
 
+# Deployment is owned by the native Cloudflare Pages GitHub integration.
+# Project: kietanatu-renewal; production branch: renewal; output: dist.
+# Keep this workflow validation-only to prevent duplicate Wrangler deployments.
 on:
   push:
     branches: [renewal]
@@ -8,21 +11,21 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloudflare-pages-renewal
-  cancel-in-progress: false
+  group: renewal-static-validation
+  cancel-in-progress: true
 
 jobs:
-  deploy:
+  validate:
     if: github.repository == 'KITASHA/kietanatu'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - name: Check out renewal
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Stage current public assets
+      - name: Validate public assets
         shell: bash
         run: |
           set -euo pipefail
@@ -35,67 +38,3 @@ jobs:
           test -f "$stage/index.html"
           test -f "$stage/css/style.css"
           test -f "$stage/js/app.js"
-          echo "SITE_DIR=$stage" >> "$GITHUB_ENV"
-
-      - name: Check deployment credentials
-        id: credentials
-        shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
-            echo "::warning::Deployment not configured; add the Cloudflare credentials in GitHub Actions secrets and push renewal again."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up Node.js
-        if: steps.credentials.outputs.ready == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Ensure dedicated Pages project exists
-        if: steps.credentials.outputs.ready == 'true'
-        shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PROJECT_NAME: kietanatu-renewal
-        run: |
-          set -euo pipefail
-          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects"
-          response="$RUNNER_TEMP/cf-project.json"
-          status=$(curl --silent --show-error --output "$response" --write-out '%{http_code}' \
-            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$base/$PROJECT_NAME")
-          if [[ "$status" == "404" ]]; then
-            curl --fail-with-body --silent --show-error --output "$response" \
-              -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-              -H "Content-Type: application/json" \
-              --data '{"name":"kietanatu-renewal","production_branch":"renewal"}' "$base"
-          elif [[ "$status" != "200" ]]; then
-            echo "::error::Cloudflare project lookup failed (HTTP $status)."
-            exit 1
-          fi
-          if ! jq -e --arg name "$PROJECT_NAME" '
-            .success == true and .result.name == $name and
-            .result.production_branch == "renewal" and
-            (.result.source == null) and
-            ([.result.domains[]? | select(endswith(".pages.dev") | not)] | length == 0)
-          ' "$response" >/dev/null; then
-            echo "::error::Refusing to deploy to a project with unexpected settings or a custom domain."
-            exit 1
-          fi
-
-      - name: Deploy static site
-        if: steps.credentials.outputs.ready == 'true'
-        shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          npx --yes wrangler@4 pages deploy "$SITE_DIR" \
-            --project-name=kietanatu-renewal --branch=renewal
